@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/miekg/dns"
@@ -18,8 +19,10 @@ const (
 )
 
 type Resolver struct {
+	mu    sync.RWMutex
 	cache map[string]cacheEntry
 }
+
 type cacheEntry struct {
 	Records    []dns.RR  // RR =
 	Expiration time.Time // TTL
@@ -35,6 +38,9 @@ func NewResolver() *Resolver {
 }
 
 func (r *Resolver) GetFromCache(domain string, qtype uint16) ([]dns.RR, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
 	key := fmt.Sprintf("%s:%d", strings.ToLower(domain), qtype)
 	entry, found := r.cache[key]
 	if !found || time.Now().After(entry.Expiration) {
@@ -55,6 +61,10 @@ func (r *Resolver) AddToCache(domain string, qtype uint16, records []dns.RR) {
 		}
 	}
 	key := fmt.Sprintf("%s:%d", strings.ToLower(domain), qtype)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	r.cache[key] = cacheEntry{
 		Records:    records,
 		Expiration: time.Now().Add(time.Duration(minTTL) * time.Second),
