@@ -87,15 +87,44 @@ func (r *Resolver) AddToCache(domain string, qtype uint16, records []dns.RR) {
 	}
 }
 
-func (r *Resolver) ResolveIterativeFR(domain string, qtype uint16) ([]dns.RR, int) {
-	records, found := r.GetFromCache(domain, qtype)
-	if !found {
-		return nil, dns.RcodeServerFailure
+func (r *Resolver) ResolveIterativeFR(domain string, qtype uint16) ([]dns.RR, []dns.RR, []dns.RR, int) {
+	if records, found := r.GetFromCache(domain, qtype); found {
+		return records, nil, nil, dns.RcodeSuccess
 	}
-	return records, 0
-} 
 
-func (r *Resolver) ResolveIterative(domain string, qtype uint16) ([]dns.RR, error) {
+	m := new(dns.Msg)
+	m.SetQuestion(dns.Fqdn(domain), qtype)
+	m.RecursionDesired = false
+
+	c := new(dns.Client)
+	c.Timeout = 2 * time.Second
+
+	in, _, err := c.Exchange(m, RootServer)
+	if err != nil {
+		log.Printf("[FR] Exchange error: %v", err)
+		return nil, nil, nil, dns.RcodeServerFailure
+	}
+
+	log.Printf("[FR] Rcode: %d, Answer: %d, Ns: %d, Extra: %d", in.Rcode, len(in.Answer), len(in.Ns), len(in.Extra))
+
+	if in.Rcode == dns.RcodeNameError {
+		return nil, nil, nil, dns.RcodeNameError
+	}
+
+	if len(in.Answer) > 0 {
+		r.AddToCache(domain, qtype, in.Answer)
+		return in.Answer, nil, nil, dns.RcodeSuccess
+	}
+
+	if dns.CountLabel(dns.Fqdn(domain)) == 1 && len(in.Ns) > 0 {
+		r.AddToCache(domain, qtype, in.Ns)
+		return nil, in.Ns, in.Extra, dns.RcodeSuccess
+	}
+
+	return nil, nil, nil, dns.RcodeRefused
+}
+
+func (r *Resolver) ResolveIterative(domain string, qtype uint16) ([]dns.RR, error) { // rename resolverecursive
 	// 1. check cache
 	if cached, found := r.GetFromCache(domain, qtype); found {
 		log.Printf("[CACHE] Hit for %s (Type %d)", domain, qtype)
@@ -173,4 +202,42 @@ func (r *Resolver) findNextNS(in *dns.Msg) (string, bool) {
 	}
 
 	return "", false
+}
+
+
+func (r *Resolver) queryRootServer(domain string, qtype uint16) ([]dns.RR, []string, int) {
+	m := new(dns.Msg)
+	m.SetQuestion(dns.Fqdn(domain), qtype)
+	m.RecursionDesired = false
+
+	c := new(dns.Client)
+	c.Timeout = 2 * time.Second // arb
+
+	in, _, err := c.Exchange(m, RootServer)
+	if err != nil {
+		return nil, nil, dns.RcodeServerFailure
+	}
+
+	if in.Rcode == dns.RcodeNameError {
+		return nil, nil, dns.RcodeNameError
+	}
+
+	// direct answer 
+	if len(in.Answer) > 0 {
+		return in.Answer, nil, dns.RcodeSuccess
+	}
+
+	// extract referrals from authority section
+	var referrals []string
+	for _, rr := range in.Ns {
+		if ns, ok := rr.(*dns.NS); ok {
+			referrals = append(referrals, ns.Ns)
+		}
+	}
+
+	if len(referrals) == 0 {
+		return nil, nil, dns.RcodeServerFailure
+	}
+
+	return nil, referrals, dns.RcodeSuccess
 }

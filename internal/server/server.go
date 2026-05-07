@@ -45,13 +45,16 @@ func (s *Server) HandleDNSRequest(w dns.ResponseWriter, r *dns.Msg) {
 	switch q.Qtype {
     case dns.TypeA, dns.TypeAAAA, dns.TypeHTTPS, dns.TypeNS, dns.TypeMX, dns.TypeTXT, dns.TypeCNAME: // supported qtypes
 		if !m.RecursionDesired { // iterative path
-			records, error := s.resolver.ResolveIterativeFR(q.Name, q.Qtype)
-			if error != 0 {
-				log.Print("[MISS] Nothing in the cache for iterative")
-				m.Rcode = dns.RcodeServerFailure
+			answer, authority, add, rcode := s.resolver.ResolveIterativeFR(q.Name, q.Qtype)
+			if rcode != dns.RcodeSuccess {
+				log.Printf("[MISS] ResolveIterativeFR returned rcode %d", rcode)
+				m.Rcode = rcode
 				w.WriteMsg(m)
+				return
 			}
-			m.Answer = records
+			m.Answer = answer
+			m.Ns = authority
+			m.Extra = add
 			w.WriteMsg(m)
 			return
 		} else { // recursive path
