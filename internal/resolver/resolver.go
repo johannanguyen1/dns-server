@@ -24,7 +24,7 @@ type Resolver struct {
 }
 
 type cacheEntry struct {
-	Records    []dns.RR  // RR =
+	Records    []dns.RR  // RR = resource record
 	Expiration time.Time // TTL
 }
 
@@ -33,7 +33,6 @@ func NewResolver() *Resolver {
 		cache: make(map[string]cacheEntry),
 	}
 
-	// TODO : add all the root servers to the cache?
 	return resolver
 }
 
@@ -44,9 +43,26 @@ func (r *Resolver) GetFromCache(domain string, qtype uint16) ([]dns.RR, bool) {
 	key := fmt.Sprintf("%s:%d", strings.ToLower(domain), qtype)
 	entry, found := r.cache[key]
 	if !found || time.Now().After(entry.Expiration) {
+		if found {
+			r.mu.RUnlock()
+			// use write lock
+			r.mu.Lock()
+			delete(r.cache, key)
+			r.mu.Unlock()
+			r.mu.RLock()
+		}
 		return nil, false
 	}
-	return entry.Records, true
+
+	// show the records counting down
+	remainingTTL := uint32(time.Until(entry.Expiration).Seconds())
+	copied := make([]dns.RR, len(entry.Records))
+	for i, rr := range entry.Records {
+		copied[i] = dns.Copy(rr)
+		copied[i].Header().Ttl = remainingTTL
+	}
+
+	return copied, true
 }
 
 func (r *Resolver) AddToCache(domain string, qtype uint16, records []dns.RR) {
@@ -70,6 +86,15 @@ func (r *Resolver) AddToCache(domain string, qtype uint16, records []dns.RR) {
 		Expiration: time.Now().Add(time.Duration(minTTL) * time.Second),
 	}
 }
+
+func (r *Resolver) ResolveIterativeFR(domain string, qtype uint16) ([]dns.RR, int) {
+	records, found := r.GetFromCache(domain, qtype)
+	if !found {
+		return nil, dns.RcodeServerFailure
+	}
+	return records, 0
+} 
+
 func (r *Resolver) ResolveIterative(domain string, qtype uint16) ([]dns.RR, error) {
 	// 1. check cache
 	if cached, found := r.GetFromCache(domain, qtype); found {
@@ -90,9 +115,23 @@ func (r *Resolver) ResolveIterative(domain string, qtype uint16) ([]dns.RR, erro
 		if err != nil {
 			return nil, err
 		}
+		if in.Rcode == dns.RcodeNameError { 
+			return nil, fmt.Errorf("NXDOMAIN: %s does not exist", domain)
+		}	
 
 		// success case
 		if len(in.Answer) > 0 {
+			// if answer only has cname, resolve it
+			for _, rr := range in.Answer {
+				if cname, ok := rr.(*dns.CNAME); ok {
+					log.Printf("[CNAME] Following %s -> %s", domain, cname.Target)
+					cnameRecords, err := r.ResolveIterative(cname.Target, qtype)
+					if err == nil {
+						in.Answer = append(in.Answer, cnameRecords...)
+					}
+				}
+			}
+
 			r.AddToCache(domain, qtype, in.Answer)
 			log.Printf("[SUCCESS]")
 			return in.Answer, nil
@@ -102,19 +141,36 @@ func (r *Resolver) ResolveIterative(domain string, qtype uint16) ([]dns.RR, erro
 		// we still look for TypeA glue records to find the NEXT nameserver's IP,
 		// regardless of what the original qtype was.
 		foundNext := false
-		for _, extra := range in.Extra {
-			if a, ok := extra.(*dns.A); ok {
-				currentNS = net.JoinHostPort(a.A.String(), "53")
-				foundNext = true
-				break
-			}
-		}
-
+		nextNS, foundNext := r.findNextNS(in)
 		if !foundNext {
-			if len(in.Ns) > 0 {
-				log.Printf("[INFO] No glue found, referral chain paused at %s", currentNS)
-			}
 			return nil, fmt.Errorf("could not find next nameserver for %s", domain)
 		}
+		currentNS = nextNS
 	}
+}
+
+// checks the extra info to find next name server
+func (r *Resolver) findNextNS(in *dns.Msg) (string, bool) {
+	for _, extra := range in.Extra {
+		// if we find an a record go there
+		if a, ok := extra.(*dns.A); ok {
+			log.Printf("[REFERRAL] Glue record found, next NS: %s", a.A.String())
+			return net.JoinHostPort(a.A.String(), "53"), true
+		}
+	}
+
+	// no A means no glue, resolve the name of the ns we got
+	if len(in.Ns) > 0 {
+		if ns, ok := in.Ns[0].(*dns.NS); ok {
+			log.Printf("[REFERRAL] No glue, resolving NS hostname: %s", ns.Ns)
+			nsIPs, err := r.ResolveIterative(ns.Ns, dns.TypeA)
+			if err == nil && len(nsIPs) > 0 {
+				if a, ok := nsIPs[0].(*dns.A); ok {
+					return net.JoinHostPort(a.A.String(), "53"), true
+				}
+			}
+		}
+	}
+
+	return "", false
 }
