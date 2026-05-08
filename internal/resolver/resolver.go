@@ -87,7 +87,7 @@ func (r *Resolver) AddToCache(domain string, qtype uint16, records []dns.RR) {
 	}
 }
 
-func (r *Resolver) ResolveIterativeFR(domain string, qtype uint16) ([]dns.RR, []dns.RR, []dns.RR, int) {
+func (r *Resolver) ResolveIterative(domain string, qtype uint16) ([]dns.RR, []dns.RR, []dns.RR, int) {
 	if records, found := r.GetFromCache(domain, qtype); found {
 		return records, nil, nil, dns.RcodeSuccess
 	}
@@ -124,7 +124,7 @@ func (r *Resolver) ResolveIterativeFR(domain string, qtype uint16) ([]dns.RR, []
 	return nil, nil, nil, dns.RcodeRefused
 }
 
-func (r *Resolver) ResolveIterative(domain string, qtype uint16) ([]dns.RR, error) { // rename resolverecursive
+func (r *Resolver) ResolveRecursive(domain string, qtype uint16) ([]dns.RR, error) { // rename resolverecursive
 	// 1. check cache
 	if cached, found := r.GetFromCache(domain, qtype); found {
 		log.Printf("[CACHE] Hit for %s (Type %d)", domain, qtype)
@@ -154,7 +154,7 @@ func (r *Resolver) ResolveIterative(domain string, qtype uint16) ([]dns.RR, erro
 			for _, rr := range in.Answer {
 				if cname, ok := rr.(*dns.CNAME); ok {
 					log.Printf("[CNAME] Following %s -> %s", domain, cname.Target)
-					cnameRecords, err := r.ResolveIterative(cname.Target, qtype)
+					cnameRecords, err := r.ResolveRecursive(cname.Target, qtype)
 					if err == nil {
 						in.Answer = append(in.Answer, cnameRecords...)
 					}
@@ -192,7 +192,7 @@ func (r *Resolver) findNextNS(in *dns.Msg) (string, bool) {
 	if len(in.Ns) > 0 {
 		if ns, ok := in.Ns[0].(*dns.NS); ok {
 			log.Printf("[REFERRAL] No glue, resolving NS hostname: %s", ns.Ns)
-			nsIPs, err := r.ResolveIterative(ns.Ns, dns.TypeA)
+			nsIPs, err := r.ResolveRecursive(ns.Ns, dns.TypeA)
 			if err == nil && len(nsIPs) > 0 {
 				if a, ok := nsIPs[0].(*dns.A); ok {
 					return net.JoinHostPort(a.A.String(), "53"), true

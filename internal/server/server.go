@@ -45,7 +45,7 @@ func (s *Server) HandleDNSRequest(w dns.ResponseWriter, r *dns.Msg) {
 	switch q.Qtype {
     case dns.TypeA, dns.TypeAAAA, dns.TypeHTTPS, dns.TypeNS, dns.TypeMX, dns.TypeTXT, dns.TypeCNAME: // supported qtypes
 		if !m.RecursionDesired { // iterative path
-			answer, authority, add, rcode := s.resolver.ResolveIterativeFR(q.Name, q.Qtype)
+			answer, authority, add, rcode := s.resolver.ResolveIterative(q.Name, q.Qtype)
 			if rcode != dns.RcodeSuccess {
 				log.Printf("[MISS] ResolveIterativeFR returned rcode %d", rcode)
 				m.Rcode = rcode
@@ -59,7 +59,7 @@ func (s *Server) HandleDNSRequest(w dns.ResponseWriter, r *dns.Msg) {
 			return
 		} else { // recursive path
 			m.RecursionAvailable = true 
-			answers, err := s.resolver.ResolveIterative(q.Name, q.Qtype)
+			answers, err := s.resolver.ResolveRecursive(q.Name, q.Qtype)
 			if err != nil {
 				log.Printf("[ERROR] %v", err)
 				if strings.Contains(err.Error(), "NXDOMAIN") {
@@ -96,7 +96,7 @@ func (s *Server) Run() {
 }
 
 func (s *Server) RunAsCLI(domain string) {
-	records, err := s.resolver.ResolveIterative(domain, dns.TypeA)
+	records, err := s.resolver.ResolveRecursive(domain, dns.TypeA)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
