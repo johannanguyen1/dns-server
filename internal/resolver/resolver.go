@@ -1,5 +1,3 @@
-// 	PHASE 1
-
 package resolver
 
 import (
@@ -14,20 +12,22 @@ import (
 )
 
 const (
+	// fixed starting point for every iterative walk
 	RootServer = "198.41.0.4:53" // a.root-servers.net
 	// CAN add more root servers here like root_hints.go
 )
 
 type Resolver struct {
-	mu    sync.RWMutex
+	mu sync.RWMutex 
 	cache map[string]cacheEntry
 }
 
 type cacheEntry struct {
-	Records    []dns.RR  // RR = resource record
+	Records []dns.RR  // RR = resource record
 	Expiration time.Time // TTL
 }
 
+// constructor
 func NewResolver() *Resolver {
 	resolver := &Resolver{
 		cache: make(map[string]cacheEntry),
@@ -36,13 +36,18 @@ func NewResolver() *Resolver {
 	return resolver
 }
 
+// cache functions
+
+// looks up from cache
 func (r *Resolver) GetFromCache(domain string, qtype uint16) ([]dns.RR, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
+	// dns is case-insensitive, make lowercase 
 	key := fmt.Sprintf("%s:%d", strings.ToLower(domain), qtype)
 	entry, found := r.cache[key]
 	if !found || time.Now().After(entry.Expiration) {
+		// when entry exists but is expired, remove
 		if found {
 			r.mu.RUnlock()
 			// use write lock
@@ -56,6 +61,7 @@ func (r *Resolver) GetFromCache(domain string, qtype uint16) ([]dns.RR, bool) {
 
 	// show the records counting down
 	remainingTTL := uint32(time.Until(entry.Expiration).Seconds())
+	// copy before editing TTL so the record in the cache isn't corrupted 
 	copied := make([]dns.RR, len(entry.Records))
 	for i, rr := range entry.Records {
 		copied[i] = dns.Copy(rr)
@@ -65,6 +71,7 @@ func (r *Resolver) GetFromCache(domain string, qtype uint16) ([]dns.RR, bool) {
 	return copied, true
 }
 
+// adds records to cache with the appropriate TTL
 func (r *Resolver) AddToCache(domain string, qtype uint16, records []dns.RR) {
 	if len(records) == 0 {
 		return
@@ -82,12 +89,15 @@ func (r *Resolver) AddToCache(domain string, qtype uint16, records []dns.RR) {
 	defer r.mu.Unlock()
 
 	r.cache[key] = cacheEntry{
-		Records:    records,
+		Records: records,
 		Expiration: time.Now().Add(time.Duration(minTTL) * time.Second),
 	}
 }
 
+// single-hop iterative resolution 
+// returns (answer, authority, additional, rcode) 
 func (r *Resolver) ResolveIterative(domain string, qtype uint16) ([]dns.RR, []dns.RR, []dns.RR, int) {
+	// cache checckkkkk
 	if records, found := r.GetFromCache(domain, qtype); found {
 		return records, nil, nil, dns.RcodeSuccess
 	}
@@ -104,28 +114,30 @@ func (r *Resolver) ResolveIterative(domain string, qtype uint16) ([]dns.RR, []dn
 		log.Printf("[FR] Exchange error: %v", err)
 		return nil, nil, nil, dns.RcodeServerFailure
 	}
-
 	log.Printf("[FR] Rcode: %d, Answer: %d, Ns: %d, Extra: %d", in.Rcode, len(in.Answer), len(in.Ns), len(in.Extra))
-
+	
 	if in.Rcode == dns.RcodeNameError {
-		return nil, nil, nil, dns.RcodeNameError
+		return nil, nil, nil, dns.RcodeNameError // = name does not exist
 	}
 
+	// hooray! direct answer! 
 	if len(in.Answer) > 0 {
 		r.AddToCache(domain, qtype, in.Answer)
 		return in.Answer, nil, nil, dns.RcodeSuccess
 	}
 
+	// single-label domain case 
 	if dns.CountLabel(dns.Fqdn(domain)) == 1 && len(in.Ns) > 0 {
 		r.AddToCache(domain, qtype, in.Ns)
 		return nil, in.Ns, in.Extra, dns.RcodeSuccess
 	}
 
+	// no answer or referral
 	return nil, nil, nil, dns.RcodeRefused
 }
 
 func (r *Resolver) ResolveRecursive(domain string, qtype uint16) ([]dns.RR, error) { // rename resolverecursive
-	// 1. check cache
+	// cache checckkkkk
 	if cached, found := r.GetFromCache(domain, qtype); found {
 		log.Printf("[CACHE] Hit for %s (Type %d)", domain, qtype)
 		return cached, nil
@@ -144,7 +156,7 @@ func (r *Resolver) ResolveRecursive(domain string, qtype uint16) ([]dns.RR, erro
 		if err != nil {
 			return nil, err
 		}
-		if in.Rcode == dns.RcodeNameError { 
+		if in.Rcode == dns.RcodeNameError { // // = name does not exist
 			return nil, fmt.Errorf("NXDOMAIN: %s does not exist", domain)
 		}	
 
@@ -181,7 +193,7 @@ func (r *Resolver) ResolveRecursive(domain string, qtype uint16) ([]dns.RR, erro
 // checks the extra info to find next name server
 func (r *Resolver) findNextNS(in *dns.Msg) (string, bool) {
 	for _, extra := range in.Extra {
-		// if we find an a record go there
+		// if we find an A record go there
 		if a, ok := extra.(*dns.A); ok {
 			log.Printf("[REFERRAL] Glue record found, next NS: %s", a.A.String())
 			return net.JoinHostPort(a.A.String(), "53"), true

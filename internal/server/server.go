@@ -10,13 +10,19 @@ import (
 )
 
 const (
-	ListenAddr = "127.0.0.1:53"
+	// address:port the server listens on
+	ListenAddr = "127.0.0.1:53" // localhost:53
+
 )
 
+// server struct that holds a reference to the resolver. 
+// exposes it over UDP as a DNS server
+// separated from the resolver to improve modularity! made testing easier! 
 type Server struct {
 	resolver *resolver.Resolver
 }
 
+// constructor 
 func NewServer(resolver *resolver.Resolver) *Server {
 	return &Server{
 		resolver: resolver,
@@ -25,15 +31,31 @@ func NewServer(resolver *resolver.Resolver) *Server {
 
 // UDP SERVER LOGIC
 func (s *Server) HandleDNSRequest(w dns.ResponseWriter, r *dns.Msg) {
-	log.Printf("Listening on %s (UDP)...", ListenAddr)
-	log.Printf("Try: dig @127.0.0.1 -p 53 google.com")
+	// these prints were left in the demo video, and it fired on every query 
+	// shouldn't have been there bc it was originally in Run()
+	// log.Printf("Listening on %s (UDP)...", ListenAddr)
+	// log.Printf("Try: dig @127.0.0.1 -p 53 google.com")
 
 	m := new(dns.Msg)
 	// handles transaction ID
-	// SetReply copies the ID and the question from the incoming request into the outgoing response
+	// SetReply copies the ID and the question from the incoming request
+	// into the outgoing response
 	m.SetReply(r)
-	m.Compress = false
 
+	// going through and adding comments now, realized we forgot to add error handling. 
+	// here it is from the go-dns docs but it is untested and will remain commented out. 
+	// stretch goal: add TSIG support for secure updates and zone transfers
+	
+	// if r.IsTsig() != nil {
+	// 	if w.TsigStatus() == nil {
+	// 		// *Msg r has an TSIG record and it was validated
+	// 		m.SetTsig("axfr.", dns.HmacSHA256, 300, time.Now().Unix())
+	// 	} else {
+	// 		// *Msg r has an TSIG records and it was not validated
+	// 	}
+	// }
+
+	m.Compress = false
 	if len(r.Question) == 0 {
 		w.WriteMsg(m)
 		return
@@ -52,9 +74,9 @@ func (s *Server) HandleDNSRequest(w dns.ResponseWriter, r *dns.Msg) {
 				w.WriteMsg(m)
 				return
 			}
-			m.Answer = answer
-			m.Ns = authority
-			m.Extra = add
+			m.Answer = answer // records that directly answer the query
+			m.Ns = authority // ns records that point to the next level of authority
+			m.Extra = add // glue A records for those ns hostnames 
 			w.WriteMsg(m)
 			return
 		} else { // recursive path
@@ -80,7 +102,9 @@ func (s *Server) HandleDNSRequest(w dns.ResponseWriter, r *dns.Msg) {
     }
 }
 
+// starts the udp dns server
 func (s *Server) Run() {
+	// "." = root = everything
 	dns.HandleFunc(".", s.HandleDNSRequest)
 
 	server := &dns.Server{Addr: ListenAddr, Net: "udp"}
@@ -88,13 +112,16 @@ func (s *Server) Run() {
 	log.Printf("Listening on %s (UDP)...", ListenAddr)
 	log.Printf("Try: dig @127.0.0.1 -p 53 google.com")
 
-	// dns.ListenAndServe() function is essentially a "while" loop that uses the net package to open a socket
+	// dns.ListenAndServe() function is essentially a "while" loop that uses the 
+	// net package to open a socket. 
+	// basically, each incoming datagram to HandleDNSRequest is in its own new goroutine. 
 	err := server.ListenAndServe()
 	if err != nil {
-		log.Fatalf("Failed to start server: %s", err)
+		log.Fatalf("Failed :( to start server: %s", err)
 	}
 }
 
+// helper function to run the resolver in CLI mode, for testing and demo purposes
 func (s *Server) RunAsCLI(domain string) {
 	records, err := s.resolver.ResolveRecursive(domain, dns.TypeA)
 	if err != nil {
